@@ -5,6 +5,7 @@ import { readPrice } from "./price-context.ts";
 import { readPaymentRules } from "./payments.ts";
 import { commercialTotal, quantityRules } from "../../../src/lib/erp-commercial.ts";
 import { actorScope, operationSeller, loggedSeller, type CommercialActor } from "./identity.ts";
+import { isERPOrderType, orderOperation } from "../../../src/lib/erp-order-operation.ts";
 type Row = Record<string, unknown>;
 type Transport = Pick<SankhyaGateway, "select" | "contextPrices">;
 type Actor = CommercialActor;
@@ -121,7 +122,7 @@ export async function revalidateOrderRequest(
       !/^sankhya:customer:[1-9]\d*$/.test(customerId) ||
       erp["source"] !== "sankhya" ||
       erp["mode"] !== "online" ||
-      order["type"] !== "Venda" ||
+      !isERPOrderType(order["type"]) ||
       !Array.isArray(order["items"]) ||
       !order["items"].length
     )
@@ -132,6 +133,7 @@ export async function revalidateOrderRequest(
       codigo_parceiro: Number(customerId.split(":")[2]),
       codigo_vendedor: actorSeller,
       codigo_condicao: paymentCode,
+      codigo_top: orderOperation(order["type"]),
       tipo_agenda: String(order["agenda"]).split(" - ")[0]!,
     });
     const items: Row[] = [],
@@ -156,7 +158,7 @@ export async function revalidateOrderRequest(
         {
           customerId,
           productId,
-          type: "Venda",
+          type: order["type"],
           paymentCode,
           date,
           quantity,
@@ -214,6 +216,7 @@ export async function revalidateOrderRequest(
             companyCode,
             date,
             creditBlocked: customerERP["creditBlocked"] === true,
+            type: order["type"],
           },
           paymentCode,
           scope,

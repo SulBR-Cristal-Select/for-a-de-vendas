@@ -1,3 +1,5 @@
+import { Callout } from "@g4ai/ds";
+import { isERPOrderType, orderOperation, type ERPOrderType } from "../lib/erp-order-operation";
 import { validateOnlineOrderShape } from "../lib/online-order-validation";
 import { useERPCatalogPrices } from "./erp-catalog-prices";
 import { useCustomerPerformance, customerPerformancePeriods } from "./customer-performance";
@@ -145,7 +147,12 @@ import type {
   ERPNonBuyersSummary,
 } from "../lib/erp-online";
 import { workspaceERPSeller } from "../lib/erp-identity";
-import type { SubmissionClient } from "../lib/erp-submission";
+import {
+  BONIFICATION_APPROVER_ID,
+  isBonification,
+  type SubmissionClient,
+} from "../lib/erp-submission";
+import { BonificationApproval, BonificationQueue } from "./BonificationApproval";
 import OrderSubmission from "./OrderSubmission";
 import "./sul.css";
 
@@ -539,15 +546,20 @@ export function assertOrderMutation(next: AppState, before: AppState): void {
 }
 const orderError = (error: unknown) =>
   error instanceof Error ? error.message : "Não foi possível confirmar o contexto comercial.";
-export function useERPOrderPayments(client: ERPClient | undefined, customerId: string) {
+export function useERPOrderPayments(
+  client: ERPClient | undefined,
+  customerId: string,
+  type: ERPOrderType = "Venda",
+) {
   const [result, setResult] = React.useState<{
     client: ERPClient;
     customerId: string;
+    type: ERPOrderType;
     rows: ERPRow[];
     error?: string | undefined;
   }>();
-  const current = useRef({ client, customerId });
-  current.current = { client, customerId };
+  const current = useRef({ client, customerId, type });
+  current.current = { client, customerId, type };
   useEffect(() => {
     if (!client || !/^sankhya:customer:[1-9]\d*$/.test(customerId)) return;
     let alive = true,
@@ -562,22 +574,23 @@ export function useERPOrderPayments(client: ERPClient | undefined, customerId: s
       alive &&
       generation === version &&
       current.current.client === client &&
-      current.current.customerId === customerId;
+      current.current.customerId === customerId &&
+      current.current.type === type;
     async function load(append = false) {
       if (busy) return;
       busy = true;
       const version = generation;
       try {
-        const page = await client!.paymentOptions({ customerId, offset, limit: 50, search });
+        const page = await client!.paymentOptions({ customerId, offset, limit: 50, search, type });
         if (!valid(version)) return;
         rows = append ? [...rows, ...page.items] : page.items;
         offset += page.items.length;
         total = page.total;
-        setResult({ client: client!, customerId, rows });
+        setResult({ client: client!, customerId, type, rows });
       } catch (error) {
         if (valid(version)) {
           rows = [];
-          setResult({ client: client!, customerId, rows, error: orderError(error) });
+          setResult({ client: client!, customerId, type, rows, error: orderError(error) });
         }
       } finally {
         if (valid(version)) busy = false;
@@ -600,7 +613,7 @@ export function useERPOrderPayments(client: ERPClient | undefined, customerId: s
       rows = [];
       offset = 0;
       total = 0;
-      setResult({ client: client!, customerId, rows });
+      setResult({ client: client!, customerId, type, rows });
       clearTimeout(timer);
       timer = setTimeout(() => {
         void load();
@@ -629,8 +642,11 @@ export function useERPOrderPayments(client: ERPClient | undefined, customerId: s
       document.removeEventListener("focusin", input, true);
       document.removeEventListener("scroll", scroll, true);
     };
-  }, [client, customerId]);
-  const valid = result?.client === client && result?.customerId === customerId ? result : undefined;
+  }, [client, customerId, type]);
+  const valid =
+    result?.client === client && result?.customerId === customerId && result?.type === type
+      ? result
+      : undefined;
   return { rows: valid?.rows || [], error: valid?.error };
 }
 export type OnlineOrderContext = {
@@ -654,7 +670,8 @@ export async function quoteERPOrderItem(
     context.paymentCode < 1 ||
     !Number.isSafeInteger(sellerCode) ||
     sellerCode < 1 ||
-    context.type !== "Venda" ||
+    !isERPOrderType(context.type) ||
+    (context.type !== "Venda" && context.paymentCode !== 6) ||
     typeof product?.["id"] !== "string" ||
     typeof unit !== "string" ||
     !unit ||
@@ -667,13 +684,15 @@ export async function quoteERPOrderItem(
     customerId: context.customerId,
     productId: product["id"],
     paymentCode: context.paymentCode,
-    type: "Venda",
+    type: context.type,
     sellerCode,
     quantity,
     unit,
     date: context.date,
   });
   if (
+    quote.companyCode !== 1 ||
+    quote.operationCode !== orderOperation(context.type) ||
     quote.seller["id"] !== context.sellerId ||
     quote.quantity !== quantity ||
     quote.price.unit !== unit ||
@@ -736,10 +755,11 @@ export function prepareOnlineOrder<Order extends OrderDraft>(
 } {
   validateOnlineOrderShape({ ...order, date: context.date }, false);
   const first = quotes[0];
-  if (context.type !== "Venda")
+  if (!isERPOrderType(context.type) || (context.type !== "Venda" && context.paymentCode !== 6))
     throw new Error("Tipo de pedido ERP não autorizado neste contexto.");
   if (!first || quotes.length !== order.items.length)
     throw new Error("Aguarde a confirmação de todos os preços no contexto atual.");
+  const operationCode = orderOperation(context.type);
   order.items.forEach((item, index) => {
     const quote = quotes[index];
     if (
@@ -750,7 +770,7 @@ export function prepareOnlineOrder<Order extends OrderDraft>(
       quote.payment.code !== context.paymentCode ||
       quote.companyCode !== 1 ||
       quote.companyCode !== first.companyCode ||
-      quote.operationCode !== 1001 ||
+      quote.operationCode !== operationCode ||
       quote.operationVersion !== first.operationVersion ||
       quote.payment.version !== first.payment.version ||
       quote.payment.label !== first.payment.label ||
@@ -777,7 +797,7 @@ export function prepareOnlineOrder<Order extends OrderDraft>(
       source: "sankhya",
       mode: "online",
       companyCode: first.companyCode,
-      operationCode: 1001,
+      operationCode: first.operationCode,
       sellerCode: Number(context.sellerId.split(":")[2]),
       payment: { code: first.payment.code },
     },
@@ -2029,7 +2049,7 @@ function IndicatorCatalogPage() {
   });
 }
 function OrdersPage() {
-  const { db: e } = useSulContext(),
+  const { db: e, submission } = useSulContext(),
     t = w5(e["orders"]);
   return (0, b.jsxs)(fa, {
     width: "wide",
@@ -2049,6 +2069,9 @@ function OrdersPage() {
           ["/config/pedidos/campos", "Configura\xE7\xF5es"],
         ],
       }),
+      submission &&
+        e["company"].userId === BONIFICATION_APPROVER_ID &&
+        (0, b.jsx)(BonificationQueue, { client: submission }),
       (0, b.jsx)(RecordsTable, {
         rows: t.rows,
         columns: jp(e),
@@ -2206,13 +2229,16 @@ function OrderEditor() {
   // Catálogo vazio não prova ausência de tabela: usar o estado comercial devolvido pelo servidor.
   const noPriceTable = onlineOrder && lookups.priceTableState === "missing";
   const catalogUnavailable = onlineOrder && lookups.priceTableState === "unavailable";
-  const paymentMenu = useERPOrderPayments(online, n);
+  const paymentMenu = useERPOrderPayments(online, n, c as ERPOrderType);
   const [paymentChoice, setPaymentChoice] = React.useState<{ customerId: string; row: ERPRow }>();
   const selectedPayment =
-    paymentChoice && paymentChoice.customerId === n && paymentChoice.row["id"] === i
+    paymentChoice &&
+    paymentChoice.customerId === n &&
+    paymentChoice.row["id"] === i &&
+    paymentMenu.rows.some((row) => row["id"] === i)
       ? paymentChoice.row
       : undefined;
-  // Condição de pagamento fixa do cadastro do cliente: a consulta devolve somente ela.
+  // Condição fixa: cadastro do cliente para Venda; condição6 ERP para bonificações.
   useEffect(() => {
     if (!onlineOrder || paymentMenu.rows.length !== 1) return;
     const only = paymentMenu.rows[0]!;
@@ -2238,12 +2264,12 @@ function OrderEditor() {
     {
       customerId: n,
       paymentCode: context.paymentCode,
-      type: "Venda",
+      type: context.type as ERPOrderType,
       sellerCode: Number(operatingSeller.split(":")[2]),
       date: context.date,
     },
     lookups.products.filter((row) => lookups.matches.products.ids.has(String(row["id"]))),
-    catalogOpen && !lookups.matches.products.loading,
+    catalogOpen && isERPOrderType(context.type) && !lookups.matches.products.loading,
   );
   const prices = useERPOrderPrices(onlineOrder ? online : undefined, context, h, e["products"]);
   // Valores antigos permanecem somente como rascunho interno, nunca como preço confirmado.
@@ -2826,9 +2852,42 @@ function OrderEditor() {
 function OrderDetail({ id: e }: { id: string }) {
   const duplicateIdentity = useRef<{ source: string; id: string } | null>(null);
   const { db: t, update: a, editor: o, confirm: n, submission, refresh, online } = useSulContext();
-  const r = t["orders"].find((f: { id: string }) => f.id === e);
+  const localOrder = t["orders"].find((f: { id: string }) => f.id === e);
+  const [remoteOrder, setRemoteOrder] = He.useState<{ id: string; order: Order } | null>(null);
+  const [detailError, setDetailError] = He.useState("");
+  const [approvalLocked, setApprovalLocked] = He.useState(true);
+  const actorId = t["company"].userId;
+  He.useEffect(() => {
+    let active = true;
+    setRemoteOrder(null);
+    setDetailError("");
+    if (!localOrder && submission && actorId === BONIFICATION_APPROVER_ID) {
+      void submission
+        .bonificationOrder(e)
+        .then((result) => {
+          if (active) setRemoteOrder({ id: e, order: result.order as Order });
+        })
+        .catch((cause: unknown) => {
+          if (active)
+            setDetailError(cause instanceof Error ? cause.message : "Pedido indisponível.");
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [e, localOrder, submission, actorId]);
+  const r = localOrder ?? (remoteOrder?.id === e ? remoteOrder.order : undefined);
+  const bonification = !!r && isBonification(r);
+  const mayEdit = !!localOrder && (!bonification || (r?.sellerId === actorId && !approvalLocked));
   const customerResult = useERPRecord(online, "customers", r?.customerId || "");
-  if (!r) return (0, b.jsx)(Wu, {});
+  if (!r)
+    return detailError ? (
+      <Callout tone="bad">{detailError}</Callout>
+    ) : !localOrder && submission && actorId === BONIFICATION_APPROVER_ID ? (
+      <p role="status">Consultando bonificação…</p>
+    ) : (
+      (0, b.jsx)(Wu, {})
+    );
   const l = (customerResult.enabled ? customerResult.record : zp(t, r.customerId)) || {};
   const customerFallback =
     customerResult.enabled && !customerResult.record
@@ -2860,6 +2919,7 @@ function OrderDetail({ id: e }: { id: string }) {
     }
   }
   const i = () =>
+      mayEdit &&
       o({
         title: "Alterar detalhes do pedido",
         values: r,
@@ -2972,8 +3032,9 @@ function OrderDetail({ id: e }: { id: string }) {
             }),
             submission &&
               r.erp?.mode === "online" &&
+              !bonification &&
               r.sellerId === t["company"].userId &&
-              (0, b.jsx)(OrderSubmission, { order: r, client: submission, refresh }, r.id),
+              (0, b.jsx)(OrderSubmission, { order: r, client: submission, refresh, actorId }, r.id),
             (0, b.jsxs)(Ft, {
               onClick: u,
               disabled: true,
@@ -2986,6 +3047,7 @@ function OrderDetail({ id: e }: { id: string }) {
                 {
                   label: "Alterar detalhes",
                   onSelect: i,
+                  disabled: !mayEdit,
                   icon: (0, b.jsx)(tl, {}),
                 },
                 { label: "Duplicar pedido", onSelect: s },
@@ -3000,7 +3062,9 @@ function OrderDetail({ id: e }: { id: string }) {
                 {
                   label: "Cancelar pedido",
                   tone: "danger",
+                  disabled: !mayEdit,
                   onSelect: () =>
+                    mayEdit &&
                     n(
                       "Cancelar pedido neste prot\xF3tipo?",
                       async () =>
@@ -3017,6 +3081,19 @@ function OrderDetail({ id: e }: { id: string }) {
           ],
         }),
       }),
+      bonification &&
+        submission &&
+        (0, b.jsx)(
+          BonificationApproval,
+          {
+            order: r,
+            client: submission,
+            actorId,
+            refresh,
+            onLocked: setApprovalLocked,
+          },
+          r.id,
+        ),
       (0, b.jsxs)("div", {
         className: "flex gap-2",
         children: [(0, b.jsx)(qn, { value: r.status }), (0, b.jsx)(qr, { row: r })],
@@ -3126,6 +3203,9 @@ function OrderDetail({ id: e }: { id: string }) {
           title: "Detalhes do pedido",
           action: (0, b.jsxs)(xt, {
             onClick: i,
+            disabled: !mayEdit,
+            disabledReason:
+              "Retire a solicitação pendente para alterar; somente o autor pode editar.",
             children: [(0, b.jsx)(tl, {}), "Alterar detalhes"],
           }),
           children: (0, b.jsx)(_o, {

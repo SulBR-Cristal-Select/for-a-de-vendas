@@ -1,4 +1,5 @@
 import { SALES_OPERATION_CODES } from "../../../src/lib/sales-operations.ts";
+import { isERPOrderType, orderOperation } from "../../../src/lib/erp-order-operation.ts";
 import { SankhyaError } from "./gateway.ts";
 
 // Definições expressas pelo usuário em 23/10/2026, 19h19 (America/Sao_Paulo).
@@ -63,12 +64,12 @@ export function partnerCompany(code: unknown): 1 | 4 {
   throw new SankhyaError("ERP_SCOPE_FORBIDDEN", "Filial fora do escopo autorizado.", 403);
 }
 export function saleOperation(company: unknown, type: unknown): number {
-  if (type !== "Venda" || company !== 1) {
+  if (!isERPOrderType(type) || company !== 1) {
     throw new SankhyaError(
       "ERP_CONTEXT_REQUIRED",
       "Tipo de pedido sem contexto comercial ERP definido.",
       400,
     );
   }
-  return COMMERCIAL_POLICY.saleOperationByCompany[company];
+  return orderOperation(type);
 }

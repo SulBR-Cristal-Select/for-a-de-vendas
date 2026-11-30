@@ -120,7 +120,7 @@ function rig(company: 1 | 4 = 1) {
     companyCode: company,
     operationCode: 1001,
     operationVersion: "2026-01-01T00:00:00",
-    payment: { version: "2026-01-01T00:00:00" },
+    payment: { code: 29, label: "Condição sintética", version: "2026-01-01T00:00:00" },
     price: { amount: 11.75, localCode: 108, control: " " },
   });
   mocks.record.mockResolvedValue({ record: { cnpj: "00000000000000", state: "PR" } });
@@ -280,7 +280,7 @@ describe("canônico e contexto de envio", () => {
       companyCode: 1,
       operationCode: 1001,
       operationVersion: "2026-01-01T00:00:00",
-      payment: { version: "2026-01-01T00:00:00" },
+      payment: { code: 29, label: "Condição sintética", version: "2026-01-01T00:00:00" },
       price: { amount: 12, localCode: 108, control: " " },
     });
     await expect(approved(r)).rejects.toMatchObject({ code: "ERP_PRICE_CHANGED" });

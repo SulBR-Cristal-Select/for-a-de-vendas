@@ -219,3 +219,50 @@ it("cotação e listagem compartilham condição fixa Sugestão Saída", async (
     code: "ERP_PAYMENT_SCOPE_UNAVAILABLE",
   });
 });
+
+it.each(["Bonificação", "Bonificação - Raslog"] as const)(
+  "%s busca condição6 real e não SugestãoSaída",
+  async (type) => {
+    const g = {
+      select: vi.fn().mockResolvedValue([
+        {
+          ...option,
+          CODTIPVENDA: 6,
+          DESCRTIPVENDA: "LIVRE DE DEBITO",
+          SUBTIPOVENDA: "1",
+          VERSION: "2026-04-27T17:12:34",
+        },
+      ]),
+    };
+    expect(await readEligiblePayment(g, { ...context, type }, 6, scope)).toMatchObject({
+      code: 6,
+      label: "LIVRE DE DEBITO",
+      version: "2026-04-27T17:12:34",
+      isCredit: false,
+    });
+    expect(g.select.mock.calls[0]![0]).toContain("T.CODTIPVENDA=6");
+    expect(g.select.mock.calls[0]![0]).not.toContain("SUGTIPNEGSAID");
+    await expect(readEligiblePayment(g, { ...context, type }, 93, scope)).rejects.toMatchObject({
+      code: "ERP_PAYMENT_SCOPE_UNAVAILABLE",
+    });
+  },
+);
+it("opções de bonificação consultam exclusivamente condição6 vigente", async () => {
+  const g = {
+    select: vi
+      .fn()
+      .mockResolvedValueOnce([{ TOTAL: 1 }])
+      .mockResolvedValueOnce([{ ...option, CODTIPVENDA: 6 }]),
+  };
+  const result = await readPaymentOptions(
+    g,
+    { customerId: "sankhya:customer:99000001", offset: 0, limit: 50, type: "Bonificação" },
+    scope,
+  );
+  expect(result.items[0]?.code).toBe(6);
+  expect(
+    g.select.mock.calls.every(
+      ([sql]) => sql.includes("T.CODTIPVENDA=6") && !sql.includes("SUGTIPNEGSAID"),
+    ),
+  ).toBe(true);
+});

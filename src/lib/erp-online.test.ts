@@ -318,6 +318,46 @@ describe("Cliente de leitura online", () => {
     transport.mockResolvedValueOnce({ data: { ...quote, companyCode: 3 }, error: null });
     await expect(client.price(query)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
+  it.each([
+    ["Bonificação", 1051],
+    ["Bonificação - Raslog", 1017],
+  ] as const)(
+    "valida TOP correspondente ao tipo %s retornado pela cotação",
+    async (type, operationCode) => {
+      const query = {
+        customerId: "sankhya:customer:141",
+        productId: "sankhya:product:11240",
+        paymentCode: 29,
+        type,
+      };
+      const quote = {
+        ...observed,
+        customer: { id: query.customerId },
+        product: { id: query.productId },
+        seller: {},
+        companyCode: 1,
+        operationCode,
+        operationVersion: "vigente",
+        quantity: 1,
+        payment: { code: 29, label: "Condição do cadastro", version: "vigente" },
+        price: {
+          amount: 11.75,
+          unit: "PC",
+          localCode: 0,
+          control: " ",
+          tableVersion: null,
+          provider: "native-context-api",
+        },
+      };
+      const transport = vi.fn<ERPTransport>().mockResolvedValue({ data: quote, error: null });
+      const client = createERPClient(transport);
+      expect((await client.price(query)).price.amount).toBe(11.75);
+      transport.mockResolvedValueOnce({ data: { ...quote, operationCode: 1001 }, error: null });
+      await expect(client.price(query)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+      transport.mockResolvedValueOnce({ data: { ...quote, companyCode: 4 }, error: null });
+      await expect(client.price(query)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    },
+  );
   it("mantém paginação integral de condições sem deduzir pagamento pelo nome", async () => {
     const transport = vi.fn<ERPTransport>().mockResolvedValue({
       data: {

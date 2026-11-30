@@ -20,6 +20,7 @@ import {
   type SubmissionReview,
   type SubmissionResult,
 } from "../../../src/lib/erp-submission-contract.ts";
+import { isERPOrderType } from "../../../src/lib/erp-order-operation.ts";
 import { decimalUnits, erpDecimal } from "../../../src/lib/erp-decimal.ts";
 
 type Gateway = Pick<SankhyaGateway, "select" | "contextPrices" | "includeOrder" | "confirmOrder">;
@@ -92,7 +93,12 @@ async function load(d: SubmissionDeps, id: string) {
   const result = record(response.data),
     order = record(result["order"]),
     erp = record(order["erp"]);
-  if (order["id"] !== id || order["sellerId"] !== d.actor.id || !digest(result["fingerprint"]))
+  if (
+    order["id"] !== id ||
+    (order["sellerId"] !== d.actor.id &&
+      !(isBonification(order) && canApproveBonification(d.actor))) ||
+    !digest(result["fingerprint"])
+  )
     return fail("ERP_INVALID_RESPONSE", "Pedido do servidor incompatível.", 502);
   operationSeller(scope, erp["sellerCode"]);
   if (erp["companyCode"] !== 1 || !scope.companyCodes?.includes(erp["companyCode"] as 1 | 4))
@@ -101,6 +107,157 @@ async function load(d: SubmissionDeps, id: string) {
     order,
     fingerprint: result["fingerprint"],
     receipt: (order["receipt"] ?? null) as SubmissionReceipt | null,
+  };
+}
+const BONIFICATION_APPROVER_ID = "8f2b9488-93ca-4735-9295-9894ff21b853";
+const isBonification = (order: Row) =>
+  ["Bonificação", "Bonificação - Raslog"].includes(String(order["type"]));
+export const canApproveBonification = (actor: CommercialActor) =>
+  actor.id === BONIFICATION_APPROVER_ID &&
+  actor.company_id === "432299" &&
+  actor.role === "administrador" &&
+  actor.active;
+
+async function approvalRPC(d: SubmissionDeps, name: string, args: Row): Promise<unknown> {
+  actorScope(d.actor);
+  const response = await d.rpc(name, args);
+  if (response.error) {
+    const error = record(response.error);
+    if (error["code"] === "42501")
+      return fail("FORBIDDEN", "Bonificação fora do acesso do titular.", 403);
+    if (error["code"] === "PT409")
+      return fail("BONIFICATION_STATE_CHANGED", "A solicitação mudou; confira novamente.");
+    // Não mascarar indisponibilidade como uma decisão de aprovação.
+    return fail(
+      "ERP_SUBMISSION_UNAVAILABLE",
+      "Não foi possível consultar ou registrar a aprovação.",
+      503,
+    );
+  }
+  return response.data;
+}
+function approvalValue(value: unknown, id: string): Row | null {
+  if (value === null) return null;
+  const a = record(value);
+  if (
+    a["orderId"] !== id ||
+    !["pending", "approved", "rejected", "withdrawn"].includes(String(a["state"])) ||
+    !digest(a["fingerprint"]) ||
+    !["C", "F"].includes(String(a["freightType"])) ||
+    (a["state"] === "approved" &&
+      (!digest(a["hash"]) ||
+        a["approvedBy"] !== BONIFICATION_APPROVER_ID ||
+        typeof a["approvedAt"] !== "string" ||
+        !Number.isFinite(Date.parse(a["approvedAt"]))))
+  )
+    return fail("ERP_INVALID_RESPONSE", "Resposta de aprovação incompatível.", 502);
+  return a;
+}
+async function currentApproval(d: SubmissionDeps, id: string) {
+  return approvalValue(await approvalRPC(d, "bonification_state", { p_order_id: id }), id);
+}
+async function approvalForReview(
+  d: SubmissionDeps,
+  id: string,
+  fingerprint: string,
+  freight: FreightType,
+) {
+  const a = await currentApproval(d, id);
+  if (!a || !["pending", "approved"].includes(String(a["state"])))
+    return fail(
+      "BONIFICATION_APPROVAL_REQUIRED",
+      "Solicite a aprovação de Willian antes do envio.",
+    );
+  if (a["fingerprint"] !== fingerprint || a["freightType"] !== freight)
+    return fail("BONIFICATION_STATE_CHANGED", "Versão ou frete difere da solicitação.");
+  return a;
+}
+function bonificationQuery(value: unknown, keys: string[]) {
+  const q = record(value);
+  if (
+    Object.keys(q).some((k) => !keys.includes(k)) ||
+    (keys.includes("orderId") && !uuid(q["orderId"]))
+  )
+    return fail("INVALID_REQUEST", "Parâmetros de bonificação inválidos.", 400);
+  return q;
+}
+export async function bonificationState(d: SubmissionDeps, input: unknown) {
+  const q = bonificationQuery(input, ["orderId"]),
+    id = q["orderId"] as string;
+  return { orderId: id, approval: await currentApproval(d, id) };
+}
+export async function bonificationAction(d: SubmissionDeps, input: unknown) {
+  const q = bonificationQuery(input, ["orderId", "action", "freightType", "reason"]),
+    id = q["orderId"] as string;
+  if (
+    !["request", "withdraw", "reject"].includes(String(q["action"])) ||
+    (q["freightType"] !== undefined && !["C", "F"].includes(String(q["freightType"]))) ||
+    (q["reason"] !== undefined && typeof q["reason"] !== "string") ||
+    (q["action"] === "request" && !["C", "F"].includes(String(q["freightType"]))) ||
+    (q["action"] === "reject" &&
+      (typeof q["reason"] !== "string" || !q["reason"].trim() || q["reason"].length > 2000))
+  )
+    return fail("INVALID_REQUEST", "Ação, frete ou motivo de bonificação inválido.", 400);
+  // Somente lê o fingerprint; solicitar/reprovar não consulta nem escreve no ERP.
+  const saved = q["action"] === "request" ? await load(d, id) : null;
+  const approval = approvalValue(
+    await approvalRPC(d, "bonification_action", {
+      p_order_id: id,
+      p_action: q["action"],
+      p_fingerprint: saved?.fingerprint ?? null,
+      p_freight_type: q["freightType"] ?? null,
+      p_reason: q["reason"] ?? null,
+    }),
+    id,
+  );
+  if (!approval) return fail("ERP_INVALID_RESPONSE", "Decisão não retornada pelo servidor.", 502);
+  return { orderId: id, approval };
+}
+export async function bonificationQueue(d: SubmissionDeps, input: unknown) {
+  bonificationQuery(input, []);
+  const values = await approvalRPC(d, "bonification_queue", {});
+  if (!Array.isArray(values)) return fail("ERP_INVALID_RESPONSE", "Fila incompatível.", 502);
+  const items: Row[] = [];
+  // A RPC limita ao titular/Willian. Releitura autorizada exclui recibos, sem chave técnica.
+  for (const value of values) {
+    const item = record(value);
+    if (!["pending", "approved"].includes(String(item["state"]))) continue;
+    if (!uuid(item["orderId"]) || !isBonification(item))
+      return fail("ERP_INVALID_RESPONSE", "Pedido na fila incompatível.", 502);
+    const saved = await load(d, item["orderId"]);
+    if (!saved.receipt) items.push(item);
+  }
+  return { items, canApprove: canApproveBonification(d.actor) };
+}
+export async function bonificationOrder(d: SubmissionDeps, input: unknown) {
+  const q = bonificationQuery(input, ["orderId"]),
+    id = q["orderId"] as string;
+  actorScope(d.actor);
+  if (!canApproveBonification(d.actor))
+    return fail("BONIFICATION_APPROVER_REQUIRED", "Somente Willian acessa esta conferência.", 403);
+  const saved = await load(d, id);
+  if (!isBonification(saved.order)) return fail("FORBIDDEN", "Pedido não é uma bonificação.", 403);
+  const { receipt: _receipt, ...order } = saved.order;
+  const items = order["items"];
+  if (!Array.isArray(items) || !Number.isFinite(Number(order["total"])) || order["number"] == null)
+    return fail("ERP_INVALID_RESPONSE", "Pedido incompleto para conferência.", 502);
+  return {
+    orderId: id,
+    order: {
+      ...order,
+      total: Number(order["total"]),
+      items: items.map((value) => {
+        const i = record(value);
+        return {
+          ...i,
+          qty: Number(i["qty"]),
+          price: Number(i["price"]),
+          total: Number(i["total"]),
+        };
+      }),
+      erpSubmission: saved.receipt,
+      integration: "Online · Sankhya",
+    },
   };
 }
 async function prepare(
@@ -114,6 +271,9 @@ async function prepare(
     items = order["items"];
   if (!Array.isArray(items) || !items.length || items.length > 50)
     return fail("ERP_CONTEXT_REQUIRED", "Pedido precisa ter de um a cinquenta itens.", 400);
+  const orderType = order["type"];
+  if (!isERPOrderType(orderType))
+    return fail("ERP_CONTEXT_REQUIRED", "Tipo de pedido incompatível.", 400);
   let buyer: Row | undefined;
   if (reprice) {
     for (const raw of items) {
@@ -124,7 +284,7 @@ async function prepare(
         {
           customerId: requiredText(order["customerId"]),
           productId: requiredText(item["productId"]),
-          type: "Venda",
+          type: orderType,
           paymentCode: positiveCode(record(erp["payment"])["code"]),
           date: requiredText(order["date"]),
           quantity: Number(item["qty"]),
@@ -137,6 +297,8 @@ async function prepare(
         quote.companyCode !== erp["companyCode"] ||
         quote.operationCode !== erp["operationCode"] ||
         quote.operationVersion !== erp["operationVersion"] ||
+        quote.payment.code !== record(erp["payment"])["code"] ||
+        quote.payment.label !== record(erp["payment"])["label"] ||
         quote.payment.version !== record(erp["payment"])["version"] ||
         quote.price.localCode !== snapshot["localCode"] ||
         quote.price.control !== snapshot["control"] ||
@@ -331,8 +493,13 @@ export async function reviewSubmission(
     saved = await load(d, q.orderId);
   if (saved.receipt && saved.order["freightType"] !== q.freightType)
     return fail("ERP_APPROVAL_CHANGED", "CIF/FOB não pode mudar após iniciar o envio.");
+  const approval = isBonification(saved.order)
+    ? await approvalForReview(d, q.orderId, saved.fingerprint, q.freightType)
+    : null;
   const canonical = await prepare(d, saved.order, q.freightType, !saved.receipt),
     hash = await canonicalHash(canonical);
+  if (approval?.["state"] === "approved" && approval["hash"] !== hash)
+    return fail("ERP_APPROVAL_CHANGED", "Conteúdo difere da aprovação preservada.");
   if (saved.receipt?.hash && saved.receipt.hash !== hash)
     return fail(
       "ERP_APPROVAL_CHANGED",
@@ -354,6 +521,16 @@ export async function submissionStatus(d: SubmissionDeps, input: unknown) {
 export async function submitOrder(d: SubmissionDeps, input: unknown): Promise<SubmissionResult> {
   const q = request(input, "submit"),
     saved = await load(d, q.orderId);
+  const bonification = isBonification(saved.order);
+  if (bonification && !canApproveBonification(d.actor))
+    return fail(
+      "BONIFICATION_APPROVER_REQUIRED",
+      "Somente Willian pode aprovar e enviar bonificações.",
+      403,
+    );
+  const approval = bonification
+    ? await approvalForReview(d, q.orderId, saved.fingerprint, q.freightType)
+    : null;
   if (q.fingerprint !== saved.fingerprint)
     return fail("REVISION_CONFLICT", "Pedido alterado desde a conferência.");
   if (saved.receipt && saved.order["freightType"] !== q.freightType)
@@ -363,11 +540,35 @@ export async function submitOrder(d: SubmissionDeps, input: unknown): Promise<Su
     p = canonical.pedidos_fiscais[0];
   if (q.hash !== hash || (saved.receipt && saved.receipt.hash !== hash))
     return fail("ERP_APPROVAL_CHANGED", "Conteúdo diferente da conferência aprovada.");
+  if (approval?.["state"] === "approved" && approval["hash"] !== hash)
+    return fail("ERP_APPROVAL_CHANGED", "Conteúdo difere da aprovação preservada.");
+  let decision = approval;
+  if (bonification && !saved.receipt) {
+    decision = approvalValue(
+      await approvalRPC(d, "bonification_action", {
+        p_order_id: q.orderId,
+        p_action: "approve",
+        p_fingerprint: saved.fingerprint,
+        p_freight_type: q.freightType,
+        p_hash: hash,
+      }),
+      q.orderId,
+    );
+    if (
+      !decision ||
+      decision["state"] !== "approved" ||
+      decision["hash"] !== hash ||
+      decision["fingerprint"] !== saved.fingerprint ||
+      decision["freightType"] !== q.freightType
+    )
+      return fail("ERP_INVALID_RESPONSE", "Aprovação não comprovada pelo servidor.", 502);
+  }
+  // A decisão acima é persistida independentemente de falhas nos cabeçalhos/recibo/ERP.
   let receipt: SubmissionReceipt = saved.receipt ?? {
     id: q.requestId,
     hash,
-    approvedBy: d.actor.id,
-    approvedAt: now(d),
+    approvedBy: decision ? String(decision["approvedBy"]) : d.actor.id,
+    approvedAt: decision ? String(decision["approvedAt"]) : now(d),
     phase: "inclusao_incerta",
     nunota: null,
     status: null,

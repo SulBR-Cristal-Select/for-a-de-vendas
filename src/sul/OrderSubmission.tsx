@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Callout, DataTable, Modal, PropertyList, Select } from "@g4ai/ds";
 import { Send } from "lucide-react";
-import { decodeSubmissionReceipt, type SubmissionClient } from "../lib/erp-submission";
+import {
+  BONIFICATION_APPROVER_ID,
+  isBonification,
+  decodeSubmissionReceipt,
+  type SubmissionClient,
+} from "../lib/erp-submission";
 import type {
   FreightType,
   Row,
@@ -24,10 +29,12 @@ export default function OrderSubmission({
   order,
   client,
   refresh,
+  actorId,
 }: {
   order: Row;
   client: SubmissionClient;
   refresh: () => Promise<unknown>;
+  actorId?: string | undefined;
 }) {
   const [open, setOpen] = useState(false),
     [freight, setFreight] = useState<string>(
@@ -102,6 +109,7 @@ export default function OrderSubmission({
       if (alive.current) setBusy(false);
     }
   }
+  if (isBonification(order) && actorId !== BONIFICATION_APPROVER_ID) return null;
   return (
     <>
       <Button
@@ -110,7 +118,7 @@ export default function OrderSubmission({
         disabledReason="Recibo incompatível; não repetir o envio."
       >
         <Send />
-        Enviar ao Sankhya
+        {isBonification(order) ? "Conferir bonificação" : "Enviar ao Sankhya"}
       </Button>
       {receipt && (
         <span className="text-caption text-muted" role="status">
@@ -169,7 +177,7 @@ export default function OrderSubmission({
               { value: "F", label: "FOB" },
             ]}
             required
-            disabled={busy || !!receipt}
+            disabled={busy || !!receipt || isBonification(order)}
           />
           {error && <Callout tone="bad">{error}</Callout>}
           {receipt && (

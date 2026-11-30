@@ -32,7 +32,16 @@ async function setup() {
   const review = vi.fn(async () => ({ orderId, fingerprint, hash, canonical, receipt: null })),
     submit = vi.fn(async () => ({ orderId, receipt, verified: true })),
     refresh = vi.fn(async () => ({}));
-  const client: SubmissionClient = { review, submit, status: vi.fn(), setIdentity: vi.fn() };
+  const client: SubmissionClient = {
+    review,
+    submit,
+    status: vi.fn(),
+    setIdentity: vi.fn(),
+    bonificationState: vi.fn(),
+    bonificationAction: vi.fn(),
+    bonificationQueue: vi.fn(),
+    bonificationOrder: vi.fn(),
+  };
   const view = render(<OrderSubmission order={order} client={client} refresh={refresh} />);
   return { client, review, submit, refresh, receipt, order, view };
 }

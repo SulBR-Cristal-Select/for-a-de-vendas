@@ -36,7 +36,7 @@ function gateway() {
         sql.includes("FROM TGFTPV")
           ? [
               {
-                CODTIPVENDA: 29,
+                CODTIPVENDA: Number(/AND T.CODTIPVENDA=(\d+)/.exec(sql)?.[1] ?? 29),
                 CODTAB: null,
                 ATIVO: "S",
                 DESCRTIPVENDA: "Condição do teste",
@@ -48,7 +48,7 @@ function gateway() {
             ? [{ CODLOCAL: 0, CONTROLE: " " }]
             : [
                 {
-                  CODTIPOPER: 1001,
+                  CODTIPOPER: Number(/O.CODTIPOPER=(\d+)/.exec(sql)?.[1]),
                   ATIVO: "S",
                   TIPMOV: "P",
                   OPERATION_VERSION: "2026-07-21T08:04:13",
@@ -111,6 +111,29 @@ beforeEach(() => {
   );
 });
 describe("Preço nativo contextual, nunca preço-base ou catálogo aproximado", () => {
+  it.each([
+    ["Bonificação", 1051],
+    ["Bonificação - Raslog", 1017],
+  ] as const)(
+    "%s consulta a TOP%s e mantém valor positivo do motor ERP",
+    async (type, operationCode) => {
+      const g = gateway();
+      const result = await readPrice(
+        g,
+        { ...query, type, paymentCode: 6 },
+        { role: "administrador", companyCodes: [1] },
+      );
+      expect(result.operationCode).toBe(operationCode);
+      expect(result.price.amount).toBe(10.56);
+      expect(g.contextPrices).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codigoTipoOperacao: operationCode,
+          codigoTipoNegociacao: 6,
+          codigoEmpresa: 1,
+        }),
+      );
+    },
+  );
   it("diretoria sem vínculo cota com o vendedor canônico do cliente", async () => {
     customer.erp.sellerCode = 12;
     const g = gateway();
@@ -568,3 +591,18 @@ describe("Preço com vendedor da sessão autenticada", () => {
     ).rejects.toMatchObject({ code: "ERP_SCOPE_FORBIDDEN" });
   });
 });
+
+it.each(["Bonificação", "Bonificação - Raslog"] as const)(
+  "%s recusa cotar com condição93",
+  async (type) => {
+    const g = gateway();
+    await expect(
+      readPrice(
+        g,
+        { ...query, type, paymentCode: 93 },
+        { role: "administrador", companyCodes: [1] },
+      ),
+    ).rejects.toMatchObject({ code: "ERP_PAYMENT_SCOPE_UNAVAILABLE" });
+    expect(g.contextPrices).not.toHaveBeenCalled();
+  },
+);

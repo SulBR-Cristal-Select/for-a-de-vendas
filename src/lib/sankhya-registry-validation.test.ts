@@ -1,6 +1,12 @@
 import { expect, it, vi } from "vitest";
 import { checkOrderRegistry } from "../../supabase/functions/sankhya-online/registry-validation";
-const p = { codigo_parceiro: 131, codigo_vendedor: 14, codigo_condicao: 93, tipo_agenda: "4" };
+const p = {
+  codigo_top: 1001 as const,
+  codigo_parceiro: 131,
+  codigo_vendedor: 14,
+  codigo_condicao: 93,
+  tipo_agenda: "4",
+};
 const row = {
   CODPARC: 131,
   CODVEND: 14,
@@ -33,3 +39,23 @@ it("cadastro ambíguo não confirma prontidão", async () => {
     checkOrderRegistry({ select: vi.fn().mockResolvedValue([row, row]) }, p),
   ).rejects.toMatchObject({ code: "ERP_ORDER_CONTEXT_CHANGED" });
 });
+
+it.each([1051, 1017] as const)(
+  "TOP%s aceita condição6 com cliente93; revalida condição real",
+  async (top) => {
+    const select = vi.fn().mockResolvedValue([{ ...row, CONDICAO_VALIDADA: 6 }]);
+    await expect(
+      checkOrderRegistry({ select }, { ...p, codigo_top: top, codigo_condicao: 6 }),
+    ).resolves.toBeUndefined();
+    expect(select.mock.calls[0]![0]).toContain("T.CODTIPVENDA=6");
+    await expect(checkOrderRegistry({ select }, { ...p, codigo_top: top })).rejects.toMatchObject({
+      code: "ERP_ORDER_PAYMENT_CHANGED",
+    });
+    await expect(
+      checkOrderRegistry(
+        { select: vi.fn().mockResolvedValue([row]) },
+        { ...p, codigo_top: top, codigo_condicao: 6 },
+      ),
+    ).rejects.toMatchObject({ code: "ERP_ORDER_PAYMENT_CHANGED" });
+  },
+);

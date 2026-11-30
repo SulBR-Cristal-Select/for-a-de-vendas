@@ -140,7 +140,7 @@ describe("Contrato do formulário online sem catálogo persistido", () => {
       { customerId: "" },
       { paymentCode: NaN },
       { sellerId: "auth-admin" },
-      { type: "Bonificação" },
+      { type: "Venda - Raslog" },
     ]) {
       await expect(quoteERPOrderItem(client, { ...context, ...patch }, product, 1)).rejects.toThrow(
         "Confirme cliente",
@@ -149,6 +149,34 @@ describe("Contrato do formulário online sem catálogo persistido", () => {
     await expect(quoteERPOrderItem(client, context, { ...product, unit: "" }, 1)).rejects.toThrow();
     expect(client.price).not.toHaveBeenCalled();
   });
+  it.each([
+    ["Bonificação", 1051],
+    ["Bonificação - Raslog", 1017],
+  ] as const)(
+    "propaga %s na cotação e preserva seu preço no pedido",
+    async (type, operationCode) => {
+      const client = fakeClient();
+      vi.mocked(client.price).mockResolvedValue({
+        ...preview(1),
+        operationCode,
+        payment: { ...preview(1).payment, code: 6 },
+      });
+      const selected = { ...context, type, paymentCode: 6 };
+      const quote = await quoteERPOrderItem(client, selected, product, 1);
+      expect(client.price).toHaveBeenCalledWith(expect.objectContaining({ type }));
+      const draft = {
+        type,
+        items: [{ productId: product.id, qty: 1, price: quote.price.amount, unit: "KG" }],
+      };
+      const prepared = prepareOnlineOrder(draft, selected, [quote]);
+      expect(prepared.erp.operationCode).toBe(operationCode);
+      expect(prepared.items[0]?.price).toBe(12.34);
+      expect(prepared.total).toBe(12.34);
+      expect(() =>
+        prepareOnlineOrder(draft, selected, [{ ...quote, operationCode: 1001 }]),
+      ).toThrow("Contexto comercial");
+    },
+  );
   it("mantém quantidade DECQTD5 e moeda exatas, rejeitando preço acima de centavos", async () => {
     const client = fakeClient();
     const quote = await quoteERPOrderItem(client, context, product, 1.23456);
@@ -227,6 +255,7 @@ describe("Contrato do formulário online sem catálogo persistido", () => {
         offset: 1,
         limit: 50,
         search: "",
+        type: "Venda",
       }),
     );
     hook.rerender({ customerId: "manual" });
@@ -815,4 +844,38 @@ describe("Dados reais do cliente no detalhe do pedido", () => {
     expect(screen.queryByText(/CNPJ não extraído/)).toBeNull();
     expect(client.record).toHaveBeenCalledWith({ resource: "customers", id: customer.id });
   });
+});
+
+it("trocar Venda por bonificação limpa condição anterior e consulta6; voltar preserva93", async () => {
+  const client = fakeClient();
+  vi.mocked(client.paymentOptions).mockImplementation(
+    async (q) =>
+      ({
+        items: [
+          {
+            id: `sankhya:payment:${q.type === "Venda" ? 93 : 6}`,
+            code: q.type === "Venda" ? 93 : 6,
+            label: "ERP",
+            version: "vigente",
+          },
+        ],
+        total: 1,
+        totalWithoutSearch: 1,
+        offset: 0,
+      }) as unknown as Awaited<ReturnType<typeof client.paymentOptions>>,
+  );
+  const hook = renderHook(
+    ({ type }: { type: "Venda" | "Bonificação" | "Bonificação - Raslog" }) =>
+      useERPOrderPayments(client, customer.id, type),
+    { initialProps: { type: "Venda" as "Venda" | "Bonificação" | "Bonificação - Raslog" } },
+  );
+  await waitFor(() => expect(hook.result.current.rows[0]?.["code"]).toBe(93));
+  for (const type of ["Bonificação", "Bonificação - Raslog"] as const) {
+    hook.rerender({ type });
+    expect(hook.result.current.rows).toEqual([]);
+    await waitFor(() => expect(hook.result.current.rows[0]?.["code"]).toBe(6));
+    expect(client.paymentOptions).toHaveBeenLastCalledWith(expect.objectContaining({ type }));
+  }
+  hook.rerender({ type: "Venda" });
+  await waitFor(() => expect(hook.result.current.rows[0]?.["code"]).toBe(93));
 });

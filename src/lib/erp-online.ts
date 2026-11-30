@@ -1,3 +1,9 @@
+import {
+  isERPOrderType,
+  orderOperation,
+  type ERPOrderType,
+  type ERPOrderOperation,
+} from "./erp-order-operation";
 import { validateCustomerGroup, type CustomerGroup } from "./customer-groups";
 import { withERPReadLock } from "./erp-read-lock";
 import { isSalesOperation } from "./sales-operations";
@@ -173,13 +179,14 @@ export type ERPPriceQuery = {
   customerId: string;
   productId: string;
   paymentCode: number;
-  type: "Venda";
+  type: ERPOrderType;
   sellerCode?: number;
   quantity?: number;
   unit?: string;
   date?: string;
 };
 export type ERPPaymentQuery = {
+  type?: ERPOrderType;
   resource?: never;
   customerId: string;
   offset: number;
@@ -192,7 +199,7 @@ export type ERPPrice = ERPObservation & {
   product: ERPRow;
   seller: ERPRow;
   companyCode: 1 | 4;
-  operationCode: 1001;
+  operationCode: ERPOrderOperation;
   operationVersion: string;
   quantity: number;
   payment: { code: number; label: string; version: string };
@@ -426,8 +433,9 @@ function decode(operation: ERPOperation, data: unknown, query: ERPQuery): ERPRow
     if (
       data["customer"]["id"] !== q.customerId ||
       data["product"]["id"] !== q.productId ||
-      (data["companyCode"] !== 1 && data["companyCode"] !== 4) ||
-      data["operationCode"] !== 1001 ||
+      data["companyCode"] !== 1 ||
+      !isERPOrderType(q.type) ||
+      data["operationCode"] !== orderOperation(q.type) ||
       data["quantity"] !== (q.quantity ?? 1) ||
       payment["code"] !== q.paymentCode ||
       typeof payment["label"] !== "string" ||
@@ -1173,7 +1181,7 @@ export function createERPClient(transport: ERPTransport = normalTransport) {
           !/^sankhya:product:[1-9]\d*$/.test(p.productId) ||
           !natural(p.paymentCode) ||
           p.paymentCode < 1 ||
-          p.type !== "Venda"
+          !isERPOrderType(p.type)
         )
           throw new ERPOnlineError("INVALID_REQUEST");
       }

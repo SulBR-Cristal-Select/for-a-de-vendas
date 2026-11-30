@@ -31,6 +31,10 @@ import { readWindow, readPage, readRecord, readFacets } from "./read-model.ts";
 import { readNonBuyers, readWallet } from "./nonbuyers.ts";
 import { actorScope } from "./identity.ts";
 import {
+  bonificationState,
+  bonificationAction,
+  bonificationQueue,
+  bonificationOrder,
   reviewSubmission,
   submitOrder,
   submissionStatus,
@@ -532,7 +536,17 @@ Deno.serve(async (request: Request) => {
         ),
       );
     }
-    if (["order-send-review", "order-send-submit", "order-send-status"].includes(input.operation)) {
+    if (
+      [
+        "order-send-review",
+        "order-send-submit",
+        "order-send-status",
+        "bonification-state",
+        "bonification-action",
+        "bonification-queue",
+        "bonification-order",
+      ].includes(input.operation)
+    ) {
       const deps = {
         gateway: {
           ...commercialGateway,
@@ -545,6 +559,14 @@ Deno.serve(async (request: Request) => {
           await profile.client.rpc(name, args),
         write: writeSubmission,
       };
+      if (input.operation === "bonification-state")
+        return reply(await bonificationState(deps, input.query));
+      if (input.operation === "bonification-action")
+        return reply(await bonificationAction(deps, input.query));
+      if (input.operation === "bonification-queue")
+        return reply(await bonificationQueue(deps, input.query));
+      if (input.operation === "bonification-order")
+        return reply(await bonificationOrder(deps, input.query));
       if (input.operation === "order-send-review")
         return reply(await reviewSubmission(deps, input.query));
       if (input.operation === "order-send-status")

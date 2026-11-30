@@ -19,12 +19,19 @@ describe("Definições comerciais expressas, sem remapear cadastro ou carteira",
     expect(() => saleOperation(4, "Venda")).toThrow("contexto");
     expect(Object.isFrozen(COMMERCIAL_POLICY.saleOperationByCompany)).toBe(true);
   });
-  it.each(["Bonificação", "Venda - Cupom Fiscal", "Venda - Raslog", "", undefined])(
+  it.each(["Venda - Cupom Fiscal", "Venda - Raslog", "", undefined, "toString", "__proto__"])(
     "não amplia a autorização para %s",
     (type) => {
       expect(() => saleOperation(1, type)).toThrow("contexto");
     },
   );
+  it.each([
+    ["Bonificação", 1051],
+    ["Bonificação - Raslog", 1017],
+  ] as const)("autoriza %s somente com TOP%s na filial1", (type, top) => {
+    expect(saleOperation(1, type)).toBe(top);
+    expect(() => saleOperation(4, type)).toThrow("contexto");
+  });
   it("não aceita a empresa tenant como filial ERP", () => {
     expect(() => saleOperation(432299, "Venda")).toThrow();
   });

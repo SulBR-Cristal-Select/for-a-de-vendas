@@ -333,7 +333,7 @@ export class SankhyaGateway {
     if (
       !["1", "4"].includes(header["CODEMP"]?.["$"] || "") ||
       header["TIPMOV"]?.["$"] !== "P" ||
-      header["CODTIPOPER"]?.["$"] !== "1001" ||
+      !["1001", "1051", "1017"].includes(header["CODTIPOPER"]?.["$"] || "") ||
       header["CODNAT"]?.["$"] !== "10100000" ||
       Object.keys(header).some(
         (k) =>

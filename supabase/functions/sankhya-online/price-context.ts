@@ -5,13 +5,15 @@ import { validQuantity } from "../../../src/lib/erp-commercial.ts";
 import { readEligiblePayment } from "./payments.ts";
 import { operationSeller } from "./identity.ts";
 
+import { isERPOrderType, type ERPOrderType } from "../../../src/lib/erp-order-operation.ts";
+
 type Row = Record<string, unknown>;
 type Transport = Pick<SankhyaGateway, "select" | "contextPrices">;
 export type PriceInput = {
   customerId: string;
   productId: string;
   paymentCode: number;
-  type: "Venda";
+  type: ERPOrderType;
   sellerCode?: number;
   quantity?: number;
   unit?: string;
@@ -109,7 +111,7 @@ export async function readPrice(gateway: Transport, input: PriceInput, scope: Re
     ) ||
     typeof input.customerId !== "string" ||
     typeof input.productId !== "string" ||
-    input.type !== "Venda"
+    !isERPOrderType(input.type)
   )
     return fail("INVALID_REQUEST", "Contexto comercial inválido.");
   // Vendedores/gestores validam antes da consulta; diretoria deriva do cadastro ERP.
@@ -179,6 +181,7 @@ export async function readPrice(gateway: Transport, input: PriceInput, scope: Re
       companyCode,
       date,
       creditBlocked: customerERP["creditBlocked"],
+      type: input.type,
     },
     paymentCode,
     scope,
@@ -197,7 +200,7 @@ export async function readPrice(gateway: Transport, input: PriceInput, scope: Re
     operations[0]!["TIPMOV"] !== "P" ||
     typeof operations[0]!["OPERATION_VERSION"] !== "string"
   )
-    return fail("ERP_CONTEXT_REQUIRED", "TOP de venda ativa e vigente não confirmada.");
+    return fail("ERP_CONTEXT_REQUIRED", "TOP do pedido ativa e vigente não confirmada.");
   // Resolve apenas local/controle reais. O valor continua vindo exclusivamente do motor nativo.
   const tables = [
     ...new Set(

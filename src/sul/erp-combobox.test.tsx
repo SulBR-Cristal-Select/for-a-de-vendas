@@ -256,7 +256,11 @@ describe("Teclado nativo sem batching artificial", () => {
     for (const value of ["a", "an", "ang", "ange", "angeloni"]) {
       setter.call(input, value);
       input.dispatchEvent(
-        new InputEvent("input", { bubbles: true, inputType: "insertText", data: value.at(-1) ?? null }),
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: value.at(-1) ?? null,
+        }),
       );
       await new Promise((resolve) => setTimeout(resolve, 25));
       expect(input).toHaveValue(value);

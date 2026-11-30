@@ -2,6 +2,11 @@ import { SankhyaError, type SankhyaGateway } from "./gateway.ts";
 import { readRecord, scopeOf, sellerPredicate, type ReadScope } from "./read-model.ts";
 import { partnerCompany } from "./policy.ts";
 import { foldERPText } from "../../../src/lib/erp-order.ts";
+import {
+  isERPOrderType,
+  orderOperation,
+  type ERPOrderType,
+} from "../../../src/lib/erp-order-operation.ts";
 type Transport = Pick<SankhyaGateway, "select">;
 type Row = Record<string, unknown>;
 export type PaymentContext = {
@@ -9,6 +14,7 @@ export type PaymentContext = {
   companyCode: 1 | 4;
   date: string;
   creditBlocked: boolean;
+  type?: ERPOrderType;
 };
 export type PaymentOption = {
   id: string;
@@ -52,6 +58,10 @@ function dateValue(value?: unknown): string {
   return day;
 }
 function predicate(context: PaymentContext, scope: ReadScope): string {
+  const type = context.type ?? "Venda";
+  if (!isERPOrderType(type))
+    throw new SankhyaError("INVALID_REQUEST", "Tipo de pedido inválido.", 400);
+  const bonification = orderOperation(type) !== 1001;
   const allowed = scopeOf(scope);
   if (!allowed.companies.includes(context.companyCode))
     throw new SankhyaError("ERP_SCOPE_FORBIDDEN", "Filial fora do escopo autorizado.", 403);
@@ -64,7 +74,7 @@ function predicate(context: PaymentContext, scope: ReadScope): string {
   const asOf = `LEAST(SYSDATE,TO_DATE('${day} 23:59:59','YYYY-MM-DD HH24:MI:SS'))`;
   // Grupo é um código do cadastro, nunca nome/e-mail. PPG.CODEMP não filtra a filial:
   // TIPOEMP=E usa a empresa do cabeçalho, conforme documentação e dicionário reais.
-  return `C.CODPARC=${context.partnerCode} AND (C.CODEMP=${context.companyCode}${context.companyCode === 1 ? " OR C.CODEMP IS NULL" : ""}) AND C.ATIVO='S' AND C.CLIENTE='S'${seller} AND T.CODTIPVENDA IN (SELECT L.SUGTIPNEGSAID FROM TGFCPL L WHERE L.CODPARC=C.CODPARC AND L.SUGTIPNEGSAID>0) AND T.ATIVO='S' AND T.DHALTER=(SELECT MAX(V.DHALTER) FROM TGFTPV V WHERE V.CODTIPVENDA=T.CODTIPVENDA AND V.DHALTER<=${asOf}) AND (TRIM(T.GRUPOAUTOR) IS NULL OR (LENGTH(TRIM(T.GRUPOAUTOR))=1 AND INSTR(C.GRUPOAUTOR,TRIM(T.GRUPOAUTOR))>0))${context.creditBlocked ? " AND T.SUBTIPOVENDA='1'" : ""} AND EXISTS(SELECT 1 FROM TGFPPG G WHERE G.CODTIPVENDA=T.CODTIPVENDA)`;
+  return `C.CODPARC=${context.partnerCode} AND (C.CODEMP=${context.companyCode}${context.companyCode === 1 ? " OR C.CODEMP IS NULL" : ""}) AND C.ATIVO='S' AND C.CLIENTE='S'${seller} AND ${bonification ? "T.CODTIPVENDA=6" : "T.CODTIPVENDA IN (SELECT L.SUGTIPNEGSAID FROM TGFCPL L WHERE L.CODPARC=C.CODPARC AND L.SUGTIPNEGSAID>0)"} AND T.ATIVO='S' AND T.DHALTER=(SELECT MAX(V.DHALTER) FROM TGFTPV V WHERE V.CODTIPVENDA=T.CODTIPVENDA AND V.DHALTER<=${asOf}) AND (TRIM(T.GRUPOAUTOR) IS NULL OR (LENGTH(TRIM(T.GRUPOAUTOR))=1 AND INSTR(C.GRUPOAUTOR,TRIM(T.GRUPOAUTOR))>0))${context.creditBlocked ? " AND T.SUBTIPOVENDA='1'" : ""} AND EXISTS(SELECT 1 FROM TGFPPG G WHERE G.CODTIPVENDA=T.CODTIPVENDA)`;
 }
 function mapPayment(row: Row): PaymentOption {
   const code = integer(row["CODTIPVENDA"], 1),
@@ -94,6 +104,12 @@ export async function readEligiblePayment(
   scope: ReadScope,
 ): Promise<PaymentOption> {
   integer(code, 1);
+  if (context.type && context.type !== "Venda" && code !== 6)
+    throw new SankhyaError(
+      "ERP_PAYMENT_SCOPE_UNAVAILABLE",
+      "Bonificação exige condição 6 — Livre de débito.",
+      400,
+    );
   const rows = await gateway.select(
     `SELECT ${paymentFields} FROM TGFTPV T JOIN TGFPAR C ON C.CODPARC=${context.partnerCode} WHERE ${predicate(context, scope)} AND T.CODTIPVENDA=${code} FETCH FIRST 2 ROWS ONLY`,
     2,
@@ -115,7 +131,14 @@ export async function readEligiblePayment(
 }
 export async function readPaymentOptions(
   gateway: Transport,
-  input: { customerId: string; offset: number; limit: number; search?: string; date?: string },
+  input: {
+    customerId: string;
+    offset: number;
+    limit: number;
+    search?: string;
+    date?: string;
+    type?: ERPOrderType;
+  },
   scope: ReadScope,
 ) {
   scopeOf(scope);
@@ -124,8 +147,9 @@ export async function readPaymentOptions(
     typeof input !== "object" ||
     Array.isArray(input) ||
     Object.keys(input).some(
-      (k) => !["customerId", "offset", "limit", "search", "date"].includes(k),
+      (k) => !["customerId", "offset", "limit", "search", "date", "type"].includes(k),
     ) ||
+    (input.type !== undefined && !isERPOrderType(input.type)) ||
     typeof input.customerId !== "string" ||
     !/^sankhya:customer:[1-9]\d*$/.test(input.customerId) ||
     !Number.isSafeInteger(input.offset) ||
@@ -147,8 +171,9 @@ export async function readPaymentOptions(
     companyCode: partnerCompany(erp["companyCode"]),
     date: dateValue(input.date),
     creditBlocked: erp["creditBlocked"] === true,
+    type: input.type ?? "Venda",
   };
-  // Condição fixa do cadastro do cliente (TGFCPL.SUGTIPNEGSAID), a mesma exigida pela conferência de envio.
+  // Venda usa TGFCPL.SUGTIPNEGSAID; só as duas bonificações usam condição6 vigente.
   const base = `FROM TGFTPV T JOIN TGFPAR C ON C.CODPARC=${context.partnerCode} WHERE ${predicate(context, scope)}`;
   const needle = foldERPText(input.search?.trim() ?? "");
   const folded =

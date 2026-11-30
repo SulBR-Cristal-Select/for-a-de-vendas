@@ -71,7 +71,7 @@ function fixture() {
           ATIVO: "S",
           AD_STATUS_PEDIDO: "1",
           SUGTIPNEGSAID: 29,
-          CONDICAO_VALIDADA: 29,
+          CONDICAO_VALIDADA: state.orders[0]!.erp.payment.code,
           CODNAT: 10100000,
           ATIVA: "S",
           ANALITICA: "S",
@@ -123,6 +123,43 @@ beforeEach(() => {
   );
 });
 describe("Revalidação do ator real antes da gravação normal", () => {
+  it.each([
+    ["Bonificação", 1051],
+    ["Bonificação - Raslog", 1017],
+  ] as const)("revalida %s sem substituir tipo ou preço por venda", async (type, operationCode) => {
+    const f = fixture();
+    f.state.orders[0]!.type = type;
+    f.state.orders[0]!.erp.operationCode = operationCode;
+    f.state.orders[0]!.erp.payment.code = 6;
+    vi.mocked(readPaymentRules).mockResolvedValue({ ...payment, code: 6 } as unknown as Awaited<
+      ReturnType<typeof readPaymentRules>
+    >);
+    // Quantidade inteira permite total exato em centavos nesta fixture.
+    f.state.orders[0]!.items[0]!.qty = 1;
+    vi.mocked(readPrice).mockResolvedValue({
+      ...quote(),
+      quantity: 1,
+      payment: { ...payment, code: 6 },
+      operationCode,
+    } as unknown as Awaited<ReturnType<typeof readPrice>>);
+    await revalidateOrderRequest(f.gateway, f.request, actor, f.rpc, f.attest);
+    expect(readPrice).toHaveBeenCalledWith(
+      f.gateway,
+      expect.objectContaining({ type, paymentCode: 6 }),
+      expect.anything(),
+    );
+    const verified = f.attest.mock.calls[0]![0].p_verified_orders[0];
+    expect(verified.erp.operationCode).toBe(operationCode);
+    expect(verified.erp.payment.code).toBe(6);
+    expect(readPaymentRules).toHaveBeenCalledWith(
+      f.gateway,
+      expect.objectContaining({ type }),
+      6,
+      expect.anything(),
+    );
+    expect(verified.items[0].price).toBe(10.56);
+    expect(verified.requested.type).toBe(type);
+  });
   it("mantém ator Auth, UUID, revisão e estado congelado; não replica catálogo nem inventa tabela", async () => {
     const f = fixture();
     expect(await revalidateOrderRequest(f.gateway, f.request, actor, f.rpc, f.attest)).toEqual({

@@ -1,3 +1,4 @@
+import { isERPOrderType, orderOperation, type ERPOrderOperation } from "./erp-order-operation.ts";
 import { decimalUnits, erpDecimal, sumERPDecimals } from "./erp-decimal.ts";
 
 export const SUBMISSION_HASH_FORMAT = "sha256-json-numerico-v1" as const;
@@ -32,11 +33,11 @@ export type CanonicalItem = {
 };
 export type CanonicalOrder = {
   pedido_id: string;
-  tipo: "venda";
+  tipo: "venda" | "bonificacao";
   codigo_empresa: 1 | 4;
   codigo_parceiro: number;
   codigo_vendedor: number;
-  codigo_top: 1001;
+  codigo_top: ERPOrderOperation;
   codigo_condicao: number;
   codigo_natureza: 10100000;
   tipo_agenda: string;
@@ -191,13 +192,15 @@ export function makeCanonical(
     erp["source"] !== "sankhya" ||
     erp["mode"] !== "online" ||
     company !== 1 ||
-    erp["operationCode"] !== 1001 ||
-    saved["type"] !== "Venda" ||
+    !isERPOrderType(saved["type"]) ||
+    erp["operationCode"] !== orderOperation(saved["type"]) ||
     saved["status"] === "Cancelado"
   )
-    throw new Error("Pedido fora do contrato de venda padrão.");
+    throw new Error("Pedido fora do contrato comercial autorizado.");
   const partner = positiveCode(buyer["partnerCode"]),
     condition = positiveCode(payment["code"]);
+  if (saved["type"] !== "Venda" && condition !== 6)
+    throw new Error("Bonificação exige condição 6 — Livre de débito.");
   if (
     saved["customerId"] !== `sankhya:customer:${partner}` ||
     !/^\d{14}$/.test(customer.cnpj) ||
@@ -281,11 +284,11 @@ export function makeCanonical(
   const external = saved["clientOrder"] == null ? "" : String(saved["clientOrder"]).trim();
   const order: CanonicalOrder = {
     pedido_id: id,
-    tipo: "venda",
+    tipo: saved["type"] === "Venda" ? "venda" : "bonificacao",
     codigo_empresa: company as 1 | 4,
     codigo_parceiro: partner,
     codigo_vendedor: positiveCode(erp["sellerCode"]),
-    codigo_top: 1001,
+    codigo_top: orderOperation(saved["type"]),
     codigo_condicao: condition,
     codigo_natureza: 10100000,
     tipo_agenda: agenda[1]!,
@@ -320,7 +323,7 @@ export function makeCanonical(
         mensagem: "Pedido salvo, contexto nativo e cadastro conferidos.",
         evidencias: [
           "Auth/owner",
-          "TGFCPL.SUGTIPNEGSAID",
+          saved["type"] === "Venda" ? "TGFCPL.SUGTIPNEGSAID" : "TGFTPV.CODTIPVENDA=6",
           "TGFPAR.AD_STATUS_PEDIDO",
           "TGFNAT",
           "price-query",
@@ -355,6 +358,17 @@ export async function inclusionPayload(canonical: Canonical): Promise<InclusionP
     throw new Error("Aprovação do pedido inválida.");
   const p = canonical.pedidos_fiscais[0],
     field = (v: string | number) => ({ $: String(v) });
+  if (
+    p.codigo_empresa !== 1 ||
+    p.tipo_movimento !== "P" ||
+    p.codigo_natureza !== 10100000 ||
+    !(p.tipo === "venda"
+      ? p.codigo_top === 1001
+      : p.tipo === "bonificacao" &&
+        p.codigo_condicao === 6 &&
+        (p.codigo_top === 1051 || p.codigo_top === 1017))
+  )
+    throw new Error("Operação do pedido fora do contrato comercial autorizado.");
   return {
     nota: {
       cabecalho: {
