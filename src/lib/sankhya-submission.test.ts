@@ -42,7 +42,7 @@ function rig(company: 1 | 4 = 1) {
     TIPMOV: "P",
     DTNEG: "26/10/2026",
     DTPREVENT: "27/10/2026",
-    NUMPEDIDO2: "FIXTURE-SEM-ENV",
+    NUMPEDIDO2: String(order["clientOrder"] ?? "").trim() || null,
     CIF_FOB: "C",
     STATUSNOTA: status,
     VLRNOTA: "11.75",
@@ -78,7 +78,7 @@ function rig(company: 1 | 4 = 1) {
     if (sql.includes("FROM TGFITE I")) return [item()];
     throw new Error("Consulta não prevista na fixture");
   });
-  const includeOrder = vi.fn(async () => {
+  const includeOrder = vi.fn(async (_payload: unknown) => {
     exists = true;
     return 101;
   });
@@ -152,6 +152,27 @@ async function approved(r: ReturnType<typeof rig>) {
 }
 beforeEach(() => vi.clearAllMocks());
 describe("canônico e contexto de envio", () => {
+  it("envia sem número externo e retoma por NUNOTA sem duplicar", async () => {
+    const r = rig();
+    r.order["clientOrder"] = "";
+    const q = await approved(r);
+    expect((await submitOrder(r.deps, q)).verified).toBe(true);
+    const payload = r.includeOrder.mock.calls[0]![0] as { nota: { cabecalho: Row } };
+    expect(payload.nota.cabecalho).not.toHaveProperty("NUMPEDIDO2");
+    expect((await submitOrder(r.deps, q)).verified).toBe(true);
+    expect(r.includeOrder).toHaveBeenCalledTimes(1);
+    expect(r.select.mock.calls.some(([sql]) => sql.includes("C.NUNOTA=101"))).toBe(true);
+    expect(r.select.mock.calls.some(([sql]) => sql.includes("C.NUMPEDIDO2="))).toBe(false);
+  });
+  it("não repete inclusão incerta sem número externo ou NUNOTA", async () => {
+    const r = rig();
+    r.order["clientOrder"] = "";
+    const q = await approved(r);
+    r.includeOrder.mockRejectedValue(new Error("timeout"));
+    expect((await submitOrder(r.deps, q)).verified).toBe(false);
+    expect((await submitOrder(r.deps, q)).verified).toBe(false);
+    expect(r.includeOrder).toHaveBeenCalledTimes(1);
+  });
   it("confere sem escrever e mantém todas as chamadas limitadas", async () => {
     const r = rig();
     const view = await reviewSubmission(r.deps, { orderId, freightType: "C" });
@@ -498,10 +519,12 @@ describe("transformação pura", () => {
       ),
     ).rejects.toThrow("Aprovação");
   });
-  it.each(["", "   "])("número externo ausente recusa: %s", (external) => {
+  it.each(["", "   ", null, undefined])("número externo é opcional: %s", (external) => {
     const s = submissionFixture();
     s["clientOrder"] = external;
-    expect(() => makeCanonical(s, { cnpj: "00000000000000", uf: "PR" }, "C")).toThrow();
+    expect(
+      makeCanonical(s, { cnpj: "00000000000000", uf: "PR" }, "C").pedidos_fiscais[0].numero_externo,
+    ).toBe("");
   });
   it("não converte null de empresa para1 em um pedido já salvo", () => {
     const s = submissionFixture();

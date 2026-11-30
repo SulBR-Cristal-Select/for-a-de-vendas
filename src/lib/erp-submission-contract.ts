@@ -278,7 +278,7 @@ export function makeCanonical(
     decimalUnits(sumERPDecimals(items.map((i) => canonicalDecimal(i.valor_total))))
   )
     throw new Error("Total do pedido difere dos itens.");
-  const external = requiredText(saved["clientOrder"]);
+  const external = saved["clientOrder"] == null ? "" : String(saved["clientOrder"]).trim();
   const order: CanonicalOrder = {
     pedido_id: id,
     tipo: "venda",
@@ -367,7 +367,7 @@ export async function inclusionPayload(canonical: Canonical): Promise<InclusionP
         TIPMOV: field("P"),
         DTNEG: field(p.data_negociacao),
         DTPREVENT: field(p.data_prevista),
-        NUMPEDIDO2: field(p.numero_externo),
+        ...(p.numero_externo ? { NUMPEDIDO2: field(p.numero_externo) } : {}),
         CIF_FOB: field(p.frete_codigo),
         AD_STATUS_PEDIDO: field(p.tipo_agenda),
         CODNAT: field(p.codigo_natureza),

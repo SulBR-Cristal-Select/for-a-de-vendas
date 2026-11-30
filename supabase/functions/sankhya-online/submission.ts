@@ -181,6 +181,8 @@ async function prepare(
 const money = (alias: string, field: string) =>
   `TO_CHAR(${alias}.${field},'TM9','NLS_NUMERIC_CHARACTERS = ''.,''') ${field}`;
 async function headers(d: SubmissionDeps, p: CanonicalOrder, nunota?: number): Promise<Row[]> {
+  // Sem referência externa, somente o NUNOTA do recibo identifica a retomada.
+  if (!nunota && !p.numero_externo) return [];
   const where = nunota
     ? `C.NUNOTA=${positiveCode(nunota)}`
     : `C.CODPARC=${p.codigo_parceiro} AND C.NUMPEDIDO2=${literal(p.numero_externo)}`;
@@ -218,8 +220,10 @@ async function verify(
   };
   if (
     Object.entries(numeric).some(([k, v]) => Number(cab[k]) !== v) ||
-    Object.entries(texts).some(
-      ([k, v]) => typeof cab[k] !== "string" || cab[k].trim() !== v.trim(),
+    Object.entries(texts).some(([k, v]) =>
+      k === "NUMPEDIDO2" && !v
+        ? cab[k] != null && String(cab[k]).trim() !== ""
+        : typeof cab[k] !== "string" || cab[k].trim() !== v.trim(),
     ) ||
     cab["OBSERVACAO_VAZIA"] !== "S" ||
     erpDecimal(cab["VLRNOTA"]) === null ||
@@ -388,7 +392,7 @@ export async function submitOrder(d: SubmissionDeps, input: unknown): Promise<Su
     return value.acquired;
   };
   // Consulta antes da primeira inclusão e de qualquer retomada. Nunca usa Observação como marcador.
-  const candidates = await headers(d, p);
+  const candidates = await headers(d, p, saved.receipt?.nunota ?? undefined);
   if (candidates.length > 1)
     return fail(
       "ERP_ORDER_AMBIGUOUS",

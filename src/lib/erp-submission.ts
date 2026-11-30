@@ -130,8 +130,7 @@ export function createSubmissionClient(transport: SubmissionTransport) {
           ERP_ORDER_AMBIGUOUS: "Número externo com mais de um candidato. Não reincluir.",
           ERP_SUBMISSION_UNAVAILABLE:
             "Fluxo de envio indisponível no servidor; nada será reenviado automaticamente.",
-          ERP_CONTEXT_REQUIRED:
-            "Preencha o Nº Pedido do Cliente e confira cliente, entrega, agenda, condição e itens.",
+          ERP_CONTEXT_REQUIRED: "Confira cliente, entrega, agenda, condição e itens.",
         };
         throw new SubmissionError(
           code,
